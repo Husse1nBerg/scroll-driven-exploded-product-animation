@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frame by Frame: a scroll-driven exploded product animation</title>
+<meta name="description" content="Scroll-driven image sequence. Scrolling plays 192 stills on a full-screen canvas, showing a folding phone turning, opening and coming apart into its components. Scrolling back plays it in reverse.">
+<style>
+  :root{ --ink:#1c1a17; --paper:#faf8f5; --muted:#8a8378; }
+  *{ margin:0; padding:0; box-sizing:border-box; }
+  body{ background:var(--paper); color:var(--ink);
+        font:400 16px/1.6 Georgia, 'Times New Roman', serif;
+        -webkit-font-smoothing:antialiased; }
+
+  .bar{ position:fixed; top:0; left:0; height:3px; width:100%;
+        background:var(--ink); transform:scaleX(0); transform-origin:0 50%;
+        z-index:10; }
+
+  header{ height:100vh; display:flex; flex-direction:column;
+          justify-content:center; align-items:center; text-align:center;
+          padding:0 24px; position:relative; }
+  header h1{ font-size:clamp(2.4rem,6vw,4.5rem); font-weight:400;
+             letter-spacing:.02em; }
+  header p{ margin-top:16px; color:var(--muted); font-style:italic; }
+  .hint{ position:absolute; bottom:32px; font-size:13px; color:var(--muted);
+         letter-spacing:.2em; text-transform:uppercase; font-style:normal; }
+
+  .stage{ height:500vh; position:relative; }
+  .sticky{ position:sticky; top:0; height:100vh; overflow:hidden;
+           background:#000; }
+  .sticky canvas, .sticky img.poster{
+    position:absolute; inset:0; width:100%; height:100%;
+    object-fit:cover; display:block; }
+  .sticky canvas{ opacity:0; transition:opacity .4s; }
+  .sticky.ready canvas{ opacity:1; }
+  .sticky.ready img.poster{ visibility:hidden; }
+
+  .caption{ position:absolute; left:0; right:0; bottom:9vh; text-align:center;
+            color:#fff; text-shadow:0 1px 12px rgba(0,0,0,.55);
+            font-size:clamp(1.1rem,2.4vw,1.7rem); font-style:italic;
+            opacity:0; transition:opacity .5s; pointer-events:none; }
+  .caption.on{ opacity:1; }
+
+  footer{ height:80vh; display:flex; flex-direction:column;
+          justify-content:center; align-items:center; text-align:center;
+          padding:0 24px; }
+  footer h2{ font-size:clamp(1.6rem,4vw,2.6rem); font-weight:400; }
+  footer p{ margin-top:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+
+<div class="bar" id="bar"></div>
+
+<header>
+  <h1>Frame by Frame</h1>
+  <p>192 stills, scrubbed on a canvas by your scroll position.</p>
+  <span class="hint">Scroll to play</span>
+</header>
+
+<section class="stage" id="stage">
+  <div class="sticky" id="sticky">
+    <img class="poster" src="frames/frame-001.jpg" alt="First frame of the sequence">
+    <canvas id="cv"></canvas>
+    <div class="caption" id="caption"></div>
+  </div>
+</section>
+
+<footer>
+  <h2>End of the take.</h2>
+  <p>Scroll back up to play it in reverse.</p>
+</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js"></script>
+<script>
+const COUNT = 192;
+const src = i => `frames/frame-${String(i + 1).padStart(3, '0')}.jpg`;
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const sticky = document.getElementById('sticky');
+const captionEl = document.getElementById('caption');
+
+// captions per frame range — edit freely to match your footage
+const CAPTIONS = [];
+
+const frames = new Array(COUNT);
+let current = 0;
+
+function sizeCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = sticky.clientWidth * dpr;
+  cv.height = sticky.clientHeight * dpr;
+  ctx.imageSmoothingQuality = 'high'; // reset by canvas resize, so set here
+}
+
+// [frame, source pixels that must stay visible], measured around the centre
+const NEED_W = [[0,330],[53,330],[61,450],[69,530],[77,590],[85,650],[97,690],[132,720],
+                [137,770],[145,830],[157,990],[165,1190],[180,1250],[191,1280]];
+const NEED_H = [[0,500],[130,560],[150,720],[191,720]];
+function at(keys, f) {
+  for (let i = 1; i < keys.length; i++) {
+    const [a, v] = keys[i - 1], [b, w] = keys[i];
+    if (f <= b) return v + (w - v) * (f - a) / (b - a);
+  }
+  return keys[keys.length - 1][1];
+}
+
+// continue the studio backdrop past the frame's edges, with a soft seam
+const strip = document.createElement('canvas');
+const sctx = strip.getContext('2d');
+function extend(img, x, y, dw, dh, sides) {
+  const N = 6, STEPS = 24, iw = img.width, ih = img.height;
+  strip.width = sides ? 1 : N; strip.height = sides ? N : 1;
+  const cw = cv.width, ch = cv.height;
+  const feather = (sides ? dw : dh) * 0.07, d = feather / STEPS;
+  for (const end of [0, 1]) {
+    if (sides) sctx.drawImage(img, end ? iw - 6 : 0, 0, 6, ih, 0, 0, 1, N);
+    else if (end) sctx.drawImage(img, iw * 0.9, ih - 6, iw * 0.1, 6, 0, 0, N, 1); // corner is clear of shadow
+    else {
+      // the right half is clear of parts; mirror it for the left
+      const sy = 0;
+      sctx.drawImage(img, iw / 2, sy, iw / 2, 6, N / 2, 0, N / 2, 1);
+      sctx.setTransform(-1, 0, 0, 1, N, 0);
+      sctx.drawImage(img, iw / 2, sy, iw / 2, 6, N / 2, 0, N / 2, 1);
+      sctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
+    const put = (from, size) => sides
+      ? ctx.drawImage(strip, 0, 0, 1, N, end ? cw - from - size : from, y, size, dh)
+      : ctx.drawImage(strip, 0, 0, N, 1, x, end ? ch - from - size : from, dw, size);
+    const band = Math.ceil(sides ? x : y);
+    put(0, band + 1);
+    for (let i = 0; i < STEPS; i++) {
+      ctx.globalAlpha = 1 - (i + 1) / (STEPS + 1);
+      put(Math.round(band + 1 + i * d), Math.round(band + 1 + (i + 1) * d) - Math.round(band + 1 + i * d));
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+function paint(f) {
+  current = Math.max(0, Math.min(COUNT - 1, Math.round(f)));
+  const img = frames[current];
+  if (!img) return;
+  // fill the canvas, but zoom out as needed so the subject is never cropped
+  const cw = cv.width, ch = cv.height;
+  const s = Math.min(Math.max(cw / img.width, ch / img.height),
+                     cw / at(NEED_W, current), ch / at(NEED_H, current));
+  const dw = img.width * s, dh = img.height * s;
+  const x = (cw - dw) / 2, y = (ch - dh) / 2;
+  ctx.drawImage(img, x, y, dw, dh);
+  if (y > 0.5) extend(img, x, y, dw, dh, false);
+  if (x > 0.5) extend(img, x, y, dw, dh, true);
+
+  const cap = CAPTIONS.find(c => current >= c.from && current <= c.to);
+  if (cap && captionEl.textContent !== cap.text) captionEl.textContent = cap.text;
+  captionEl.classList.toggle('on', !!cap && current > 3);
+}
+
+function loadFrame(i) {
+  return new Promise(res => {
+    const img = new Image();
+    img.onload = () => { frames[i] = img; res(); };
+    img.onerror = res;
+    img.src = src(i);
+  });
+}
+
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+if (reduced) {
+  // one representative frame, no sequence fetch, no scrub
+  sizeCanvas();
+  loadFrame(0).then(() => { paint(0); sticky.classList.add('ready'); });
+  addEventListener('resize', () => { sizeCanvas(); paint(current); });
+} else {
+  Promise.all(Array.from({ length: COUNT }, (_, i) => loadFrame(i))).then(() => {
+    sizeCanvas();
+    paint(0);
+    sticky.classList.add('ready');
+
+    gsap.registerPlugin(ScrollTrigger);
+    const proxy = { f: 0 };
+    const tween = gsap.to(proxy, {
+      f: COUNT - 1, ease: 'none',
+      onUpdate: () => paint(proxy.f),
+      scrollTrigger: {
+        trigger: '#stage', start: 'top top', end: 'bottom bottom',
+        scrub: 1,
+        invalidateOnRefresh: true,
+      }
+    });
+
+    gsap.to('#bar', {
+      scaleX: 1, ease: 'none',
+      scrollTrigger: { trigger: document.body, start: 'top top', end: 'bottom bottom', scrub: true }
+    });
+
+    // re-measure at settle points — fonts and the canvas reveal shift layout
+    [0, 700, 1800].forEach(t => setTimeout(() => ScrollTrigger.refresh(), t));
+
+    // rotating changes the page height, so return to the same frame afterwards
+    const st = tween.scrollTrigger;
+    let width = innerWidth, place = 0;
+    addEventListener('scroll', () => {
+      if (innerWidth === width) place = (scrollY - st.start) / (st.end - st.start);
+    }, { passive: true });
+    addEventListener('resize', () => {
+      sizeCanvas(); paint(current);
+      if (innerWidth === width) return;
+      const keep = place;
+      requestAnimationFrame(() => {
+        ScrollTrigger.refresh();
+        if (keep > 0 && keep < 1) scrollTo(0, st.start + keep * (st.end - st.start));
+        width = innerWidth; place = keep;
+      });
+    });
+  });
+}
+</script>
+</body>
+</html>
